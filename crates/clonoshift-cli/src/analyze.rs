@@ -21,7 +21,7 @@ fn save(path: &Path, data: &[u8]) -> Result<(), String> {
 }
 fn table(path: &Path) -> Result<BTreeMap<String, Vec<String>>, String> {
     let s = String::from_utf8(bytes(path)?).map_err(|e| e.to_string())?;
-    let mut lines = s.lines().filter(|l| !l.starts_with("# metadata:"));
+    let mut lines = s.lines().skip_while(|l| l.starts_with("# metadata: "));
     let header = lines.next().ok_or("missing table header")?;
     let cols = header.split('\t').count();
     let mut out = BTreeMap::new();
@@ -39,6 +39,7 @@ fn compare(
     core: &str,
     ex_reason: &str,
     co_reason: &str,
+    rows: &[clonoshift::MergedRow],
 ) -> Result<(), String> {
     let mut agree = String::from("ntCDR3\textended_mean\tcore_median\n");
     let mut disagree = agree.clone();
@@ -46,12 +47,19 @@ fn compare(
     let mut a = 0;
     let mut d = 0;
     let mut u = 0;
-    if ext == "COMPLETED" && core == "COMPLETED" {
-        let left = table(&root.join("extended/response.tsv"))?;
-        let right = table(&root.join("core/response.tsv"))?;
-        if left.keys().ne(right.keys()) {
-            return Err("model result keys differ".into());
+    let response = |model: &str, status| {
+        if status != "COMPLETED" {
+            return Ok(None);
         }
+        let data = table(&root.join(model).join("response.tsv"))?;
+        if data.len() != rows.len() || rows.iter().any(|r| !data.contains_key(&r.nt)) {
+            return Err(format!(
+                "{model} response keys differ from input identifiers"
+            ));
+        }
+        Ok(Some(data))
+    };
+    if let (Some(left), Some(right)) = (response("extended", ext)?, response("core", core)?) {
         for (key, x) in &left {
             let y = &right[key];
             let em = x[6].parse::<f64>().map_err(|e| e.to_string())?;
@@ -395,7 +403,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
                 co_reason = format!("provenance normalization: {e}");
             }
         }
-        let comparison_error = compare(root, ex, co, &ex_reason, &co_reason).err();
+        let comparison_error = compare(root, ex, co, &ex_reason, &co_reason, &rows).err();
         if let Some(reason) = &comparison_error {
             fs::create_dir_all(root.join("comparison")).map_err(|e| e.to_string())?;
             for name in ["summary.tsv", "agreement.tsv", "disagreement.tsv"] {
@@ -472,4 +480,40 @@ pub fn run(args: &[String]) -> Result<(), String> {
             e
         }
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn completed_response_keys_must_match_input() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path();
+        for model in ["extended", "core"] {
+            fs::create_dir(root.join(model)).unwrap();
+        }
+        let rows = ["NT000", "NT001"].map(|nt| clonoshift::MergedRow {
+            nt: nt.into(),
+            aa: "CASSF".into(),
+            count1: 1,
+            count2: 1,
+        });
+        let extended = root.join("extended/response.tsv");
+        let core = root.join("core/response.tsv");
+        fs::write(&extended, "# metadata: {}\nntCDR3\nNT000\n").unwrap();
+        fs::write(&core, "ntCDR3\nNT000\n").unwrap();
+        assert_eq!(
+            compare(root, "COMPLETED", "COMPLETED", "", "", &rows).unwrap_err(),
+            "extended response keys differ from input identifiers"
+        );
+
+        fs::write(extended, "# metadata: {}\nntCDR3\nNT000\nNT001\n").unwrap();
+        fs::write(core, "ntCDR3\nNT000\nNT002\n").unwrap();
+        assert_eq!(
+            compare(root, "COMPLETED", "COMPLETED", "", "", &rows).unwrap_err(),
+            "core response keys differ from input identifiers"
+        );
+        assert!(!root.join("comparison").exists());
+    }
 }

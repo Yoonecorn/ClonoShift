@@ -80,6 +80,9 @@ See the [user manual](docs/ClonoShift-User-Manual.md) for validation and sample-
 - `core/response.tsv`: Core results.
 - `comparison/summary.tsv`: descriptive side-by-side summaries.
 
+When both models complete, the comparison accounts for every input identifier
+once across agreement, disagreement, and unavailable results.
+
 ## Reading Extended and Core
 
 | Model | Main summaries | Interpretation |

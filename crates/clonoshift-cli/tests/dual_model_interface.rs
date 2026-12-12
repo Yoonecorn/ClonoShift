@@ -72,7 +72,7 @@ fn dual_workflow_replays_and_preserves_other_result_on_refusal() {
         let actual = fs::read_to_string(a.join(model_name).join("response.tsv")).unwrap();
         let actual = actual
             .lines()
-            .filter(|line| !line.starts_with("# metadata:"))
+            .skip_while(|line| line.starts_with("# metadata: "))
             .collect::<Vec<_>>()
             .join("\n")
             + "\n";
@@ -140,33 +140,61 @@ fn dual_workflow_replays_and_preserves_other_result_on_refusal() {
     .unwrap();
     assert_eq!(m["extended"]["status"], "COMPLETED");
     assert_eq!(m["core"]["status"], "REFUSED");
-    let hash_key = work.path().join("hash-key.tsv");
-    fs::write(
-        &hash_key,
-        fs::read_to_string(&counts)
-            .unwrap()
-            .replace("NT000", "#NT000"),
-    )
-    .unwrap();
-    let hash_out = work.path().join("hash-key-out");
-    let z = execute(&[
-        "analyze",
-        "--counts",
-        path(&hash_key),
-        "--output",
-        path(&hash_out),
-        "--config",
-        path(&config),
-        "--model1",
-        path(&model),
-        "--model2",
-        path(&model),
-    ]);
-    assert!(z.status.success());
-    let compare = fs::read_to_string(hash_out.join("comparison/agreement.tsv")).unwrap()
-        + &fs::read_to_string(hash_out.join("comparison/disagreement.tsv")).unwrap()
-        + &fs::read_to_string(hash_out.join("comparison/unavailable.tsv")).unwrap();
-    assert!(compare.contains("#NT000\t"));
+    for (case, replacement) in ["#NT000", "# metadata:NT000", "# metadata: NT000"]
+        .iter()
+        .copied()
+        .enumerate()
+    {
+        let metadata_key = work.path().join(format!("metadata-key-{case}.tsv"));
+        fs::write(
+            &metadata_key,
+            fs::read_to_string(&counts)
+                .unwrap()
+                .replace("NT000", replacement),
+        )
+        .unwrap();
+        let metadata_out = work.path().join(format!("metadata-out-{case}"));
+        let z = execute(&[
+            "analyze",
+            "--counts",
+            path(&metadata_key),
+            "--output",
+            path(&metadata_out),
+            "--config",
+            path(&config),
+            "--model1",
+            path(&model),
+            "--model2",
+            path(&model),
+        ]);
+        assert!(z.status.success(), "{}", String::from_utf8_lossy(&z.stderr));
+        let metadata_compare = metadata_out.join("comparison");
+        assert_eq!(
+            fs::read_to_string(metadata_compare.join("summary.tsv")).unwrap(),
+            "metric\tvalue\nagreement\t5\ndisagreement\t1\nunavailable\t0\n"
+        );
+        let mut compared = Vec::new();
+        for name in ["agreement.tsv", "disagreement.tsv", "unavailable.tsv"] {
+            let baseline = fs::read_to_string(a.join("comparison").join(name)).unwrap();
+            let tagged = fs::read_to_string(metadata_compare.join(name)).unwrap();
+            assert_eq!(tagged, baseline.replace("NT000", replacement));
+            compared.extend(
+                tagged
+                    .lines()
+                    .skip(1)
+                    .map(|line| line.split_once('\t').unwrap().0.to_owned()),
+            );
+        }
+        compared.sort();
+        let input = fs::read_to_string(&metadata_key).unwrap();
+        let mut expected_ids: Vec<_> = input
+            .lines()
+            .skip(1)
+            .map(|line| line.split_once('\t').unwrap().0)
+            .collect();
+        expected_ids.sort();
+        assert_eq!(compared, expected_ids);
+    }
     let invalid = work.path().join("invalid.tsv");
     fs::write(&invalid, b"ntCDR3\tAACDR3\tcount_1\tcount_2\nx\tA\t-1\t2\n").unwrap();
     let output = work.path().join("invalid-output");

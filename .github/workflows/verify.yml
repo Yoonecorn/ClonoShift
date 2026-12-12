@@ -1,0 +1,43 @@
+name: Verify ClonoShift
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  apple-silicon:
+    runs-on: macos-15
+    timeout-minutes: 30
+    env:
+      RUSTUP_TOOLCHAIN: '1.98.0'
+      CARGO_TARGET_DIR: ${{ github.workspace }}/target
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Rust and check architecture
+        run: |
+          test "$(uname -m)" = arm64
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
+      - name: Run locked tests and build the CLI
+        run: |
+          cargo test --workspace --locked
+          cargo build --workspace --bins --release --locked
+      - name: Check the bundled example
+        run: |
+          out=$(mktemp -d)
+          bin=target/release/clonoshift
+          data=fixtures/synthetic
+          "$bin" legacy-poisson --sample1 "$data/replicate1.tsv" \
+            --sample2 "$data/replicate2.tsv" --output-dir "$out/fit"
+          ruby prepare_config.rb "$out/fit/model.json" "$out/config.json"
+          "$bin" analyze --counts "$data/counts.tsv" --output "$out/results" \
+            --config "$out/config.json" --model1 "$out/fit/model.json" --model2 "$out/fit/model.json"
+          printf 'metric\tvalue\nagreement\t5\ndisagreement\t1\nunavailable\t0\n' > "$out/expected"
+          diff -u "$out/expected" "$out/results/comparison/summary.tsv"
